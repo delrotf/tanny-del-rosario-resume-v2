@@ -334,7 +334,7 @@
       for(const banner of document.querySelectorAll('app-banner')) {
         const lead=banner.querySelector('.jumbotron h6.lead');if(lead&&lead.textContent!==p.headline)lead.textContent=p.headline;
         stamp(first(banner,'.jumbotron ul'),items([p.specialties,t.experienceYears+' years of experience',t.leadershipYears+' years in management and technical leadership']));
-        stamp(first(banner,'.btn-group'),link(p.linkedinUrl,'LinkedIn','btn btn-light')+' '+link(version3,'Latest Résumé (V3)','btn btn-light')+(p.contactEmail?' <a class="btn btn-light" href="mailto:'+esc(p.contactEmail)+'">Email</a>':''),'div','btn-group align-self-end px-4');
+        stamp(first(banner,'.btn-group'),link(p.linkedinUrl,'LinkedIn','btn btn-outline-primary')+' '+link(version3,'Latest Résumé (V3)','btn btn-outline-primary')+(p.contactEmail?' <a class="btn btn-outline-primary" href="mailto:'+esc(p.contactEmail)+'">Email</a>':''),'div','btn-group align-self-end px-4');
       }
       for(const x of original(document,'.article-profile .list-profile'))stamp(x,summary(p,t));
       for(const x of original(document,'.article-skill .list-skill'))stamp(x,p.skillGroups.map(g=>'<dt>'+esc(g.title)+'</dt><dd>'+chips(g.skills,true)+'</dd>').join(''),'dl','list-skill striped-list');
