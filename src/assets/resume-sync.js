@@ -82,6 +82,56 @@
     }
     return '<li class="card resume-sync-project"><article><h5>'+title+'</h5><p>'+meta+'</p>'+desc+tech+'</article></li>';
   }
+  // Render directly from the same live profile as the screen résumé. The
+  // print document is isolated from the legacy Angular/Bootstrap cards.
+  function v2PrintHtml(p,t,projects,date) {
+    const urlLabel=url=>link(url,safeUrl(url).replace(/^https?:\/\//,'').replace(/\/$/,''));
+    const section=(title,content,cls='')=>'<section class="v2-print-section '+cls+'"><h2>'+esc(title)+'</h2>'+content+'</section>';
+    const entries=content=>'<ul class="v2-print-facts">'+content+'</ul>';
+    const roles=p.experience.map(x=>'<article class="v2-print-entry v2-print-role"><h3>'+esc(x.title)+'</h3><p class="v2-print-company">'+esc(x.company)+'</p><p class="v2-print-meta">'+esc([projectDate(x),x.arrangement].filter(Boolean).join(' · '))+'</p>'+list(x.highlights,'v2-print-highlights')+(x.technologies?.length?'<p><strong>Technologies:</strong> '+chips(x.technologies,false)+'</p>':'')+'</article>').join('');
+    const projectEntries=projects.map(x=>{
+      const url=safeUrl(x.url);
+      return '<article class="v2-print-entry v2-print-project"><h3>'+esc(x.title)+'</h3><p class="v2-print-meta">'+esc([x.associatedWith,projectDate(x)].filter(Boolean).join(' · '))+'</p>'+(x.description?'<p>'+esc(x.description)+'</p>':'')+(x.skills?.length?'<p><strong>Skills:</strong> '+chips(x.skills,false)+'</p>':'')+(url?'<p class="v2-print-url">'+urlLabel(url)+'</p>':'')+'</article>';
+    }).join('');
+    const proof={
+      'IBM Certified Application Developer – Cloud Platform V1':'cloudbadge.JPG',
+      'Sun Certified Web Component Developer for J2EE 1.4 (SCWCD)':'SCWCD.png',
+      'Sun Certified Programmer for the Java 2 Platform 1.2':'SCJP2.png',
+      'Sun Certified Programmer for Java 1.1 Releases':'SCJP1.png'
+    };
+    const certs=p.certifications.map(c=>'<li><strong>'+esc(c.title)+'</strong>'+([c.issuer,c.date].filter(Boolean).length?' — '+esc([c.issuer,c.date].filter(Boolean).join(' · ')):'')+(proof[c.title]?' · '+link('https://tanny-del-rosario-v2.web.app/assets/'+proof[c.title],'Certificate'):'')+'</li>').join('');
+    return '<div class="v2-print-heading"><h1>'+esc(p.firstName||'Tanny')+' <span class="resume-sync-family">'+esc(p.lastName||'del Rosario')+'</span></h1><p class="v2-print-headline">'+esc(p.headline)+'</p><p>'+esc(p.specialties)+'</p><p>'+esc(roster(p,t)[2])+'</p><p class="v2-print-contact">'+esc(p.location)+(p.contactEmail?' · '+esc(p.contactEmail):'')+(safeUrl(p.linkedinUrl)?' · '+urlLabel(p.linkedinUrl):'')+'</p><p class="v2-print-contact">Latest résumé: '+urlLabel(version3)+'</p></div>'+
+      section('Professional Profile',[p.introduction,...p.summary.map(x=>fmt(x,t))].filter(Boolean).map(x=>'<p>'+esc(x)+'</p>').join(''),'v2-print-summary')+
+      section('Career History',roles)+
+      section('Key Skills',entries(p.skillGroups.map(g=>'<li><strong>'+esc(g.title)+':</strong> '+chips(g.skills,false)+'</li>').join('')))+
+      section('Education',entries(p.education.map(x=>'<li><strong>'+esc(x.degree)+'</strong> — '+esc(x.institution)+' · '+esc(x.dates)+'</li>').join('')))+
+      section('Certifications',entries(certs))+
+      section('Professional Development',entries(items(p.development)))+
+      section('Honors and Awards',entries(p.awards.map(x=>'<li><strong>'+esc(x.title)+'</strong> — '+esc(x.organization)+'</li>').join('')))+
+      section('Languages',entries(p.languages.map(x=>'<li><strong>'+esc(x.name)+'</strong> — '+esc(x.proficiency)+'</li>').join('')))+
+      section('Projects ('+projects.length+')',projectEntries)+
+      (date?'<p class="v2-print-updated">Last updated: '+esc(date)+'</p>':'');
+  }
+  function setupV2Print(p,t,projects,date) {
+    let print=document.getElementById('resume-v2-print');
+    if(!print){print=document.createElement('article');print.id='resume-v2-print';print.className='resume-sync-generated';document.body.append(print);}
+    if(print.dataset.revision!==String(revision)){
+      print.innerHTML=v2PrintHtml(p,t,projects,date);
+      print.dataset.revision=String(revision);
+    }
+    // Optional printer-friendly preview; the existing Print résumé button
+    // on the normal page still opens the browser's native print dialog.
+    if(new URLSearchParams(location.search).get('print')==='1'){
+      document.documentElement.setAttribute('data-resume-print-preview','');
+      if(!document.getElementById('resume-v2-print-tools')){
+        const tools=document.createElement('nav');
+        tools.id='resume-v2-print-tools';tools.setAttribute('aria-label','Print preview controls');
+        tools.innerHTML='<a class="v2-preview-back" href="https://tanny-del-rosario-v2.web.app/">Back to online résumé</a><button type="button" class="v2-preview-print">Print or save as PDF</button>';
+        tools.querySelector('button').addEventListener('click',()=>window.print());
+        print.before(tools);
+      }
+    }
+  }
   const seen = new WeakMap();
   let profile=snapshot, revision=0, scheduled=false;
   function stamp(node,html,tag,cls) {
@@ -170,6 +220,52 @@
  html[data-resume-version=v1] #resume-sync-all-projects .list-project {grid-template-columns:minmax(0,1fr)}
  html[data-resume-version=v1] #resume-sync-all-projects .resume-sync-project.card {max-width:none!important;min-width:0!important}
  html[data-resume-version=v1] .resume-sync-role {padding:14px!important}
+}
+`;
+  const v2PrintStyle = `
+#resume-v2-print,#resume-v2-print-tools {display:none}
+#resume-v2-print {box-sizing:border-box;font:10.5pt/1.36 Arial,sans-serif;color:#111;background:#fff;overflow:visible;overflow-wrap:anywhere}
+#resume-v2-print * {box-sizing:border-box;box-shadow:none!important;text-shadow:none!important;background:transparent!important;max-width:none;white-space:normal;overflow-wrap:anywhere}
+#resume-v2-print h1,#resume-v2-print h2,#resume-v2-print h3,#resume-v2-print p,#resume-v2-print ul {margin:0;padding:0;text-align:left;color:#111}
+#resume-v2-print .resume-sync-family {white-space:nowrap}
+#resume-v2-print .v2-print-heading {border-bottom:1pt solid #222;padding:0 0 8pt;margin:0 0 10pt;break-inside:avoid;page-break-inside:avoid}
+#resume-v2-print h1 {font:700 24pt/1.12 Arial,sans-serif;letter-spacing:-.3pt;margin:0 0 3pt}
+#resume-v2-print .v2-print-headline {font-size:13pt;font-weight:700;margin:0 0 3pt}
+#resume-v2-print .v2-print-contact,#resume-v2-print .v2-print-meta {font-size:9.5pt;color:#333}
+#resume-v2-print .v2-print-contact {margin-top:3pt}
+#resume-v2-print h2 {font-size:12pt;line-height:1.25;font-weight:700;border-bottom:.6pt solid #777;margin:11pt 0 6pt;padding:0 0 3pt;break-after:avoid-page;page-break-after:avoid}
+#resume-v2-print h3 {font-size:10.8pt;font-weight:700;line-height:1.25;margin:0 0 2pt;break-after:avoid-page;page-break-after:avoid}
+#resume-v2-print .v2-print-company {font-weight:600}
+#resume-v2-print .v2-print-entry {display:block;margin:0 0 8pt;padding:0;break-inside:avoid-page;page-break-inside:avoid}
+#resume-v2-print .v2-print-entry p {margin:2pt 0}
+#resume-v2-print p,#resume-v2-print li {orphans:2;widows:2}
+#resume-v2-print .v2-print-summary p {margin-bottom:4pt}
+#resume-v2-print ul {padding-left:13pt;list-style-position:outside}
+#resume-v2-print li {margin:0 0 2pt;padding:0;break-inside:avoid;page-break-inside:avoid}
+#resume-v2-print .v2-print-facts {padding:0;list-style:none}
+#resume-v2-print .v2-print-facts li {margin:0 0 4pt}
+#resume-v2-print a {color:#111!important;text-decoration:underline;font-weight:normal}
+#resume-v2-print .v2-print-updated {margin-top:10pt;padding-top:5pt;border-top:.5pt solid #999;text-align:right;color:#333;font-size:9pt}
+@media screen {
+ html[data-resume-version=v2][data-resume-print-preview] body {margin:0;padding:0 14px 24px;min-width:0;background:#edf0f3;color:#111}
+ html[data-resume-version=v2][data-resume-print-preview] body>app-root {display:none!important}
+ html[data-resume-version=v2][data-resume-print-preview] #resume-v2-print-tools {max-width:210mm;margin:14px auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;font:14px/1.4 Arial,sans-serif}
+ #resume-v2-print-tools .v2-preview-back {color:#0056b3;text-decoration:underline}
+ #resume-v2-print-tools .v2-preview-print {border:1px solid #0069d9;border-radius:5px;padding:9px 14px;background:#0069d9;color:#fff;font-weight:600;cursor:pointer}
+ #resume-v2-print-tools .v2-preview-print:focus-visible {outline:3px solid #80bdff;outline-offset:2px}
+ html[data-resume-version=v2][data-resume-print-preview] #resume-v2-print {display:block;width:100%;max-width:210mm;margin:0 auto;padding:13mm 15mm 16mm;box-shadow:0 2px 12px #0002}
+}
+@media screen and (max-width:600px) {
+ html[data-resume-version=v2][data-resume-print-preview] #resume-v2-print {padding:18px}
+}
+@media print {
+ @page resume-v2 {size:A4;margin:13mm 15mm 16mm;
+   @bottom-left {content:"Tanny del Rosario · Résumé";font:8pt Arial,sans-serif;color:#444}
+   @bottom-right {content:"Page " counter(page) " of " counter(pages);font:8pt Arial,sans-serif;color:#444}
+ }
+ html[data-resume-version=v2],html[data-resume-version=v2] body {margin:0!important;padding:0!important;background:#fff!important;color:#111!important;width:auto!important;min-width:0!important;height:auto!important;overflow:visible!important}
+ html[data-resume-version=v2] body>*:not(#resume-v2-print) {display:none!important}
+ html[data-resume-version=v2] #resume-v2-print {page:resume-v2;display:block!important;width:100%;max-width:none;margin:0;padding:0;box-shadow:none!important}
 }
 `;
   const v2ContinuousStyle = `
@@ -327,7 +423,7 @@ html[data-resume-version=v2] .resume-sync-language-proficiency {display:block;wh
     if(!document.getElementById('resume-sync-style')) {
       const s=document.createElement('style');s.id='resume-sync-style';
       s.textContent='.resume-sync-original{display:none!important}.resume-sync-family{white-space:nowrap}.resume-sync-generated{overflow-wrap:anywhere}.resume-sync-chip{white-space:normal;vertical-align:baseline}.resume-sync-generated .resume-sync-role{margin-bottom:1rem}.resume-sync-generated .resume-sync-link{color:inherit;text-decoration:underline}.resume-sync-generated .resume-sync-project p{white-space:normal}.resume-sync-generated h3,.resume-sync-generated h5{overflow-wrap:anywhere}.resume-sync-generated .period{white-space:normal}.resume-sync-generated .list-styleless{padding-inline-start:0}.resume-sync-project .timeline-panel{overflow-wrap:anywhere}html[data-resume-version=v1] .resume-sync-credentials{background-color:#e7e6bb;box-shadow:0 4px 8px rgba(0,0,0,.2);margin:0 10px 10px 20px;padding:12px 18px}html[data-resume-version=v1] .resume-sync-credentials h3{display:block;margin:12px 0 4px}@media(max-width:480px){.resume-sync-project.card{min-width:0!important;max-width:100%!important}.resume-sync-family{white-space:nowrap}}';
-      s.textContent += v1LayoutStyle + v2ContinuousStyle;
+      s.textContent += v1LayoutStyle + v2ContinuousStyle + (v2?v2PrintStyle:'');
       document.head.append(s);
     }
     if(!v2) {
@@ -379,7 +475,7 @@ html[data-resume-version=v2] .resume-sync-language-proficiency {display:block;wh
       for(const x of original(document,'app-projects .col-4 > ol'))stamp(x,projects.map((r,i)=>'<li><a class="nav-link" href="#resume-project-'+(projects.length-i)+'">'+esc(r.title)+'</a></li>').join(''));
       for(const x of original(document,'app-contact .card-body'))stamp(x,'<dl class="row"><dt class="col-5">Location</dt><dd class="col-7">'+esc(p.location)+'</dd><dt class="col-5">LinkedIn</dt><dd class="col-7">'+link(p.linkedinUrl,'LinkedIn profile')+'</dd>'+(p.contactEmail?'<dt class="col-5">Email</dt><dd class="col-7">'+esc(p.contactEmail)+'</dd>':'')+'<dt class="col-5">Languages</dt><dd class="col-7"><ul class="list-unstyled mb-0 resume-sync-languages">'+p.languages.map(x=>'<li><strong>'+esc(x.name)+'</strong><span class="resume-sync-language-proficiency">'+esc(x.proficiency)+'</span></li>').join('')+'</ul></dd></dl>');
     }
-    if(v2) setupContinuousV2(date);else setupV1Order();
+    if(v2) {setupContinuousV2(date);setupV2Print(p,t,projects,date);}else setupV1Order();
     document.documentElement.dataset.resumeSync='ready';
     document.documentElement.dataset.resumeProjects=String(projects.length);
     document.documentElement.dataset.resumeExperience=String(p.experience.length);
