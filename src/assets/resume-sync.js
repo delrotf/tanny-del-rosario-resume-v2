@@ -177,14 +177,13 @@
  html[data-resume-version=v2] {scroll-behavior:smooth;scroll-padding-top:calc(var(--resume-nav-height,56px) + 14px)}
  html[data-resume-version=v2] .resume-sync-tab-shell {display:none!important}
  html[data-resume-version=v2] .resume-sync-continuous {display:flex!important;flex-direction:column;min-width:0;gap:4px}
- html[data-resume-version=v2] .resume-sync-continuous>.row {display:contents}
+ html[data-resume-version=v2] .resume-sync-continuous>.resume-sync-about {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px;margin:0;align-items:start;order:10}
  html[data-resume-version=v2] .resume-sync-continuous app-profile,html[data-resume-version=v2] .resume-sync-continuous app-contact {width:100%;max-width:100%;flex:none;padding:0}
- html[data-resume-version=v2] .resume-sync-continuous app-profile {order:10}
  html[data-resume-version=v2] .resume-sync-continuous app-skills {order:30}
  html[data-resume-version=v2] .resume-sync-continuous app-courses {order:40}
  html[data-resume-version=v2] .resume-sync-continuous app-projects-md {order:50}
  html[data-resume-version=v2] .resume-sync-continuous app-career-history {order:20}
- html[data-resume-version=v2] .resume-sync-continuous app-contact {order:60}
+ html[data-resume-version=v2] .resume-sync-continuous .resume-sync-updated {order:60;text-align:right;color:#6c757d;font-size:.875rem;padding:0 8px 12px}
  html[data-resume-version=v2] .resume-sync-continuous>*,html[data-resume-version=v2] .resume-sync-continuous .row>* {min-width:0}
  html[data-resume-version=v2] .resume-scroll-nav {position:sticky;top:0;z-index:100;background:#fff;padding:7px 4px;border:1px solid #ddd;border-radius:4px;box-shadow:0 2px 6px #0001;margin:0 0 8px}
  html[data-resume-version=v2] .resume-scroll-nav .nav {gap:4px;flex-wrap:wrap;position:static;inset:auto;box-shadow:none;border:0;border-radius:0;padding:0;margin:0;background:transparent}
@@ -197,11 +196,16 @@
  html[data-resume-version=v2] .resume-sync-continuous app-projects-md .article-projects>ol.resume-sync-generated {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px}
  html[data-resume-version=v2] .resume-sync-continuous app-projects-md .resume-sync-project .timeline-panel {height:100%}
 }
+@media screen and (max-width:767px) {
+ html[data-resume-version=v2] .resume-sync-continuous>.resume-sync-about {grid-template-columns:minmax(0,1fr);gap:4px}
+}
 @media screen and (max-width:520px) {
  html[data-resume-version=v2] .resume-scroll-nav .nav-item {flex:1 1 45%}
  html[data-resume-version=v2] .resume-scroll-nav .nav-link {font-size:.88rem;padding:7px 4px}
 }
 @media print {
+ html[data-resume-version=v2] .resume-sync-continuous>.resume-sync-about {display:grid;grid-template-columns:minmax(0, 7fr) minmax(0, 5fr);gap:12px;margin:0;align-items:start}
+ html[data-resume-version=v2] .resume-sync-continuous .resume-sync-updated {text-align:right;font-size:9pt;color:#444}
  html[data-resume-version=v2] .resume-sync-continuous app-profile,html[data-resume-version=v2] .resume-sync-continuous app-contact {display:block;width:100%;max-width:100%;flex:none;padding:0}
 }
 @media (prefers-reduced-motion:reduce) {html[data-resume-version=v2]{scroll-behavior:auto!important}}
@@ -219,28 +223,35 @@
     if(hero&&history&&group&&group===credentials?.parentElement&&group.parentElement===hero)
       history.after(group);
   }
-  function setupContinuousV2() {
+  function setupContinuousV2(date) {
     const root=document.querySelector('app-root > .container-fluid');
     if(!root) return;
     const oldTabs=root.querySelector(':scope > .d-print-none');
     const continuous=root.querySelector(':scope > .d-none.d-print-block');
     if(!oldTabs||!continuous) return;
+    const about=continuous.querySelector(':scope > .row');
+    const contact=about?.querySelector('app-contact');
+    if(!about||!about.querySelector('app-profile')||!contact)return;
     const defs=[
-      ['About','app-profile','about'],
+      ['About',':scope > .row','about'],
       ['Career History','app-career-history','career'],
       ['Skills','app-skills','skills'],
       ['Credentials','app-courses','credentials'],
-      ['Projects','app-projects-md','projects'],
-      ['Contact','app-contact','contact']
+      ['Projects','app-projects-md','projects']
     ].map(([title,selector,id])=>({title,element:continuous.querySelector(selector),id:'resume-section-'+id}));
     if(defs.some(x=>!x.element))return;
     // Use the existing Angular print components as the continuous screen view.
     // Preserve Angular component instances and arrange them in actual reading
     // order for the screen, keyboard navigation, and the existing print view.
+    let footer=continuous.querySelector(':scope > .resume-sync-updated');
+    if(!footer){footer=document.createElement('footer');footer.className='resume-sync-updated';footer.append('Last updated: ',document.createElement('time'));continuous.append(footer);}
+    const time=footer.querySelector('time');
+    if(time.textContent!==date){time.dateTime=date;time.textContent=date;}
     if(root.querySelector(':scope > .resume-scroll-nav'))return;
-    const formerRow=continuous.querySelector(':scope > .row');
+    about.classList.add('resume-sync-about');
+    contact.id='resume-section-contact'; // Preserve older direct links.
     for(const def of defs)continuous.append(def.element);
-    if(formerRow&&!formerRow.children.length)formerRow.hidden=true;
+    continuous.append(footer);
     continuous.classList.add('resume-sync-continuous');
     oldTabs.classList.add('resume-sync-tab-shell');
     oldTabs.setAttribute('aria-hidden','true');
@@ -276,7 +287,7 @@
     if(typeof ResizeObserver==='function')new ResizeObserver(measure).observe(nav);
     measure();
     // Preserve deep-link entry after the asynchronous Angular mount.
-    const target=defs.find(def=>'#'+def.id===location.hash);
+    const target=location.hash==='#resume-section-contact'?defs[0]:defs.find(def=>'#'+def.id===location.hash);
     if(target)requestAnimationFrame(()=>target.element.scrollIntoView({block:'start'}));
   }
 
@@ -335,9 +346,9 @@
       for(const x of original(document,'app-projects-md .article-projects > ol'))stamp(x,projects.map((r,i)=>project(r,true,i,projects.length,false)).join(''));
       for(const x of original(document,'app-projects .article-projects > ul.timeline'))stamp(x,projects.map((r,i)=>project(r,true,i,projects.length,true)).join(''));
       for(const x of original(document,'app-projects .col-4 > ol'))stamp(x,projects.map((r,i)=>'<li><a class="nav-link" href="#resume-project-'+(projects.length-i)+'">'+esc(r.title)+'</a></li>').join(''));
-      for(const x of original(document,'app-contact .card-body'))stamp(x,'<dl class="row"><dt class="col-5">Location</dt><dd class="col-7">'+esc(p.location)+'</dd><dt class="col-5">LinkedIn</dt><dd class="col-7">'+link(p.linkedinUrl,'LinkedIn profile')+'</dd>'+(p.contactEmail?'<dt class="col-5">Email</dt><dd class="col-7">'+esc(p.contactEmail)+'</dd>':'')+'<dt class="col-5">Languages</dt><dd class="col-7">'+esc(p.languages.map(x=>x.name+' — '+x.proficiency).join('; '))+'</dd><dt class="col-5">Updated</dt><dd class="col-7">'+esc(date)+'</dd></dl>');
+      for(const x of original(document,'app-contact .card-body'))stamp(x,'<dl class="row"><dt class="col-5">Location</dt><dd class="col-7">'+esc(p.location)+'</dd><dt class="col-5">LinkedIn</dt><dd class="col-7">'+link(p.linkedinUrl,'LinkedIn profile')+'</dd>'+(p.contactEmail?'<dt class="col-5">Email</dt><dd class="col-7">'+esc(p.contactEmail)+'</dd>':'')+'<dt class="col-5">Languages</dt><dd class="col-7">'+esc(p.languages.map(x=>x.name+' — '+x.proficiency).join('; '))+'</dd></dl>');
     }
-    if(v2) setupContinuousV2();else setupV1Order();
+    if(v2) setupContinuousV2(date);else setupV1Order();
     document.documentElement.dataset.resumeSync='ready';
     document.documentElement.dataset.resumeProjects=String(projects.length);
     document.documentElement.dataset.resumeExperience=String(p.experience.length);
