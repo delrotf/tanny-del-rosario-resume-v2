@@ -267,9 +267,16 @@ def plan(project, site, profile, script):
     return site, old, version, files, changes
 
 
+def manifest_difference(current, expected):
+    missing = sorted(set(expected) - set(current))
+    extra = sorted(set(current) - set(expected))
+    wrong = sorted(p for p in set(expected) & set(current) if current[p] != expected[p])
+    return f"expected {len(expected)} active files, got {len(current)}; missing={missing[:8]}, extra={extra[:8]}, mismatched hashes={wrong[:8]}"
+
+
 def wait_for_manifest(name, expected, config, status):
-    # Full manifest validation is authoritative; some responses omit fileCount.
-    for attempt in range(12):
+    # Allow time for a long-running clone's file records to propagate.
+    for attempt in range(30):
         version = api(name)
         current = manifest(name)
         if version.get("status") == status and current == expected:
@@ -278,24 +285,26 @@ def wait_for_manifest(name, expected, config, status):
                 if version.get("config", {}) != config:
                     raise RuntimeError("Serving configuration changed; no release made")
                 return
-        if attempt < 11:
+        if attempt < 29:
             time.sleep(3)
-    raise RuntimeError(f"{status} version/manifest verification failed; no release made")
+    raise RuntimeError(
+        f"{status} version/manifest verification failed for {name}; "
+        f"actual status={version.get('status')}, fileCount={version.get('fileCount')}; "
+        f"{manifest_difference(current, expected)}; config matches={version.get('config', {}) == config}; no release made"
+    )
 
 
-def clone_unchanged(site, old, paths, files, config):
-    # Firebase's documented incremental update flow clones a release, excluding
-    # the exact files to be replaced. Existing blobs never need reuploading.
-    patterns = ["^/?" + re.escape(path.lstrip("/")) + "$" for path in sorted(paths)]
+def clone_full(site, old, files, config):
+    # Clone without any path filters. In particular, an asset that does not yet
+    # exist on the source version must not be mentioned in clone filters.
     op = api(f"sites/{site}/versions:clone", "POST", {
         "sourceVersion": old,
         "finalize": False,
-        "exclude": {"regexes": patterns},
     })
     name = op.get("name", "").lstrip("/")
     if not re.fullmatch(r"projects/[^/]+/operations/[^/]+", name):
         raise RuntimeError(f"Unexpected clone operation name: {name}")
-    print(f"Cloning unchanged files from {old}")
+    print(f"Cloning all {len(files)} source files from {old}")
     for attempt in range(120):
         if op.get("done"):
             break
@@ -309,13 +318,50 @@ def clone_unchanged(site, old, paths, files, config):
     if not new.startswith(f"sites/{site}/versions/"):
         raise RuntimeError(f"Unexpected cloned version: {new}")
     print(f"Staging version {new}")
-    unchanged = {p: h for p, h in files.items() if p not in paths}
-    wait_for_manifest(new, unchanged, config, "CREATED")
-    print(f"Verified {len(unchanged)} unchanged cloned file paths.")
+    wait_for_manifest(new, files, config, "CREATED")
+    print(f"Verified all {len(files)} source file paths and hashes.")
     return new
 
 
-def prepare(item, reusable=None):
+def reusable_created(name, files, modified, config):
+    # Only reuse an unreleased stage if EVERY unchanged live file is present
+    # with its original hash and the configuration is unchanged.
+    try:
+        version = api(name)
+        current = manifest(name)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        print(f"Earlier stage {name} is no longer available.")
+        return False
+    unchanged = {p: h for p, h in files.items() if p not in modified}
+    current_unchanged = {p: h for p, h in current.items() if p not in modified}
+    allowed_changed = all(h in (files.get(p), modified.get(p)) for p, h in current.items() if p in modified)
+    if version.get("status") != "CREATED" or version.get("config", {}) != config or current_unchanged != unchanged or not allowed_changed:
+        print(f"Earlier stage {name} cannot be reused: status={version.get('status')}; "
+              f"{manifest_difference(current_unchanged, unchanged)}; config matches={version.get('config', {}) == config}")
+        return False
+    print(f"Reusing earlier verified CREATED stage {name}: {len(unchanged)} unchanged paths and hashes preserved.")
+    return True
+
+
+def prune_modified(new, files, modified, config):
+    # populateFiles documents that an empty hash removes only the named path.
+    # This is performed on the unreleased draft, never on the live version.
+    current = manifest(new)
+    existing = {p: "" for p in modified if p in current}
+    if existing:
+        result = api(new + ":populateFiles", "POST", {"files": existing})
+        if result.get("uploadRequiredHashes"):
+            raise RuntimeError("Unexpected upload request while removing replaced draft paths")
+        print("Removed only paths to replace in the draft:", ", ".join(sorted(existing)))
+    unchanged = {p: h for p, h in files.items() if p not in modified}
+    wait_for_manifest(new, unchanged, config, "CREATED")
+    print(f"Verified {len(unchanged)} unchanged draft file paths and hashes.")
+
+
+
+def prepare(item, reusable=None, created=None):
     site, old, version, files, changes = item
     if not changes:
         return None
@@ -337,7 +383,11 @@ def prepare(item, reusable=None):
         wait_for_manifest(reusable, new_files, config, "FINALIZED")
         print(f"Reusing verified staged version {reusable}: all {len(files)} file paths preserved.")
         return site, old, reusable, changes
-    new = clone_unchanged(site, old, set(modified), files, config)
+    if created and reusable_created(created, files, modified, config):
+        new = created
+    else:
+        new = clone_full(site, old, files, config)
+    prune_modified(new, files, modified, config)
     pairs = list(modified.items())
     for start in range(0, len(pairs), 1000):
         result = api(new + ":populateFiles", "POST", {"files": dict(pairs[start:start+1000])})
@@ -353,7 +403,7 @@ def prepare(item, reusable=None):
     if result.get("status") not in (None, "FINALIZED"):
         raise RuntimeError("Firebase did not finalize the staged version")
     wait_for_manifest(new, new_files, config, "FINALIZED")
-    print(f"Verified staged version {new}: all {len(files)} file paths preserved.")
+    print(f"Verified staged version {new}: expected {len(new_files)} paths; all {len(files)} original paths preserved.")
     return site, old, new, changes
 
 
@@ -382,13 +432,21 @@ def main():
     parser.add_argument("--apply", action="store_true", help="Stage and publish résumé content synchronization")
     parser.add_argument("--reuse-version", action="append", default=[],
                         help="Reuse a previously finalized sites/SITE/versions/VERSION if its manifest matches")
+    parser.add_argument("--resume-created", action="append", default=[],
+                        help="Reuse an unreleased CREATED stage only if all unchanged paths and hashes match")
     args = parser.parse_args()
-    reusable = {}
-    for name in args.reuse_version:
-        match = re.fullmatch(r"sites/([^/]+)/versions/([A-Za-z0-9_-]+)", name)
-        if not match or match.group(1) not in {site for _, site in SITES} or match.group(1) in reusable:
-            parser.error("Specify one valid staged version per target site")
-        reusable[match.group(1)] = name
+    def parse_stages(names):
+        stages = {}
+        for name in names:
+            match = re.fullmatch(r"sites/([^/]+)/versions/([A-Za-z0-9_-]+)", name)
+            if not match or match.group(1) not in {site for _, site in SITES} or match.group(1) in stages:
+                parser.error("Specify one valid staged version per target site")
+            stages[match.group(1)] = name
+        return stages
+    reusable = parse_stages(args.reuse_version)
+    created = parse_stages(args.resume_created)
+    if set(reusable) & set(created):
+        parser.error("Select at most one staging version per site")
     TOKEN = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
     if not TOKEN:
         raise RuntimeError("Google Cloud authentication required")
@@ -405,7 +463,7 @@ def main():
         print("Cancelled; no changes made.")
         return
     # Prepare both verified manifests before publishing either live release.
-    prepared = [p for item in items if (p := prepare(item, reusable.get(item[0]))) is not None]
+    prepared = [p for item in items if (p := prepare(item, reusable.get(item[0]), created.get(item[0]))) is not None]
     for p in prepared:
         publish(p)
 
