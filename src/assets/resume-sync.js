@@ -65,7 +65,7 @@
     const certs=p.certifications.map(c=>'<li><strong>'+esc(c.title)+'</strong>'+esc([c.issuer,c.date].filter(Boolean).join(' · ') ? ' — '+[c.issuer,c.date].filter(Boolean).join(' · ') : '')+(v2 && proofByTitle[c.title]?' · <a href="'+proofByTitle[c.title]+'" target="_blank" rel="noopener">View certificate</a>':'')+'</li>').join('');
     const education=p.education.map(x=>'<li><strong>'+esc(x.degree)+'</strong> — '+esc(x.institution)+' · '+esc(x.dates)+'</li>').join('');
     const awards=p.awards.map(x=>'<li><strong>'+esc(x.title)+'</strong> — '+esc(x.organization)+'</li>').join('');
-    return '<h3>Education</h3><ul>'+education+'</ul><h3>Certifications</h3><ul>'+certs+'</ul><h3>Professional Development</h3><ul>'+items(p.development)+'</ul><h3>Honors and Awards</h3><ul>'+awards+'</ul><h3>Languages</h3><ul>'+items(p.languages.map(x=>x.name+' — '+x.proficiency))+'</ul>';
+    return '<h3>Education</h3><ul>'+education+'</ul><h3>Certifications</h3><ul>'+certs+'</ul><h3>Professional Development</h3><ul>'+items(p.development)+'</ul><h3>Honors and Awards</h3><ul>'+awards+'</ul><h3>Languages</h3><ul>'+(v2?p.languages.map(x=>'<li><strong>'+esc(x.name)+'</strong> — '+esc(x.proficiency)+'</li>').join(''):items(p.languages.map(x=>x.name+' — '+x.proficiency)))+'</ul>';
   }
   function role(x,v2) {
     return '<li class="resume-sync-role"><article class="article-history-item"><h3>'+esc(x.title)+'</h3><h6>'+esc(x.company)+'</h6><p><span class="period">'+esc(projectDate(x))+'</span>'+(x.arrangement?' · '+esc(x.arrangement):'')+'</p>'+list(x.highlights,'list-history-detail')+(x.technologies?.length?'<p><strong>Technologies:</strong> '+chips(x.technologies,v2)+'</p>':'')+'</article></li>';
@@ -173,6 +173,10 @@
 }
 `;
   const v2ContinuousStyle = `
+html[data-resume-version=v2] .resume-sync-languages {list-style:none;margin:0;padding:0;line-height:1.4}
+html[data-resume-version=v2] .resume-sync-languages li {margin:0 0 .5rem;padding:0;break-inside:avoid}
+html[data-resume-version=v2] .resume-sync-languages li:last-child {margin-bottom:0}
+html[data-resume-version=v2] .resume-sync-language-proficiency {display:block;white-space:normal}
 @media screen {
  html[data-resume-version=v2] {scroll-behavior:smooth;scroll-padding-top:calc(var(--resume-nav-height,56px) + 14px)}
  html[data-resume-version=v2] .resume-sync-banner-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px;padding:0 24px;align-self:flex-end;max-width:100%}
@@ -373,7 +377,7 @@
       for(const x of original(document,'app-projects-md .article-projects > ol'))stamp(x,projects.map((r,i)=>project(r,true,i,projects.length,false)).join(''));
       for(const x of original(document,'app-projects .article-projects > ul.timeline'))stamp(x,projects.map((r,i)=>project(r,true,i,projects.length,true)).join(''));
       for(const x of original(document,'app-projects .col-4 > ol'))stamp(x,projects.map((r,i)=>'<li><a class="nav-link" href="#resume-project-'+(projects.length-i)+'">'+esc(r.title)+'</a></li>').join(''));
-      for(const x of original(document,'app-contact .card-body'))stamp(x,'<dl class="row"><dt class="col-5">Location</dt><dd class="col-7">'+esc(p.location)+'</dd><dt class="col-5">LinkedIn</dt><dd class="col-7">'+link(p.linkedinUrl,'LinkedIn profile')+'</dd>'+(p.contactEmail?'<dt class="col-5">Email</dt><dd class="col-7">'+esc(p.contactEmail)+'</dd>':'')+'<dt class="col-5">Languages</dt><dd class="col-7">'+esc(p.languages.map(x=>x.name+' — '+x.proficiency).join('; '))+'</dd></dl>');
+      for(const x of original(document,'app-contact .card-body'))stamp(x,'<dl class="row"><dt class="col-5">Location</dt><dd class="col-7">'+esc(p.location)+'</dd><dt class="col-5">LinkedIn</dt><dd class="col-7">'+link(p.linkedinUrl,'LinkedIn profile')+'</dd>'+(p.contactEmail?'<dt class="col-5">Email</dt><dd class="col-7">'+esc(p.contactEmail)+'</dd>':'')+'<dt class="col-5">Languages</dt><dd class="col-7"><ul class="list-unstyled mb-0 resume-sync-languages">'+p.languages.map(x=>'<li><strong>'+esc(x.name)+'</strong><span class="resume-sync-language-proficiency">'+esc(x.proficiency)+'</span></li>').join('')+'</ul></dd></dl>');
     }
     if(v2) setupContinuousV2(date);else setupV1Order();
     document.documentElement.dataset.resumeSync='ready';
