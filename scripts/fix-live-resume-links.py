@@ -215,55 +215,92 @@ def plan(project, site):
     return site, old, version, files, changes
 
 
-def prepare(item):
+def wait_for_manifest(name, expected, config, status):
+    # Full manifest validation is authoritative; some responses omit fileCount.
+    for attempt in range(12):
+        version = api(name)
+        current = manifest(name)
+        if version.get("status") == status and current == expected:
+            count = version.get("fileCount")
+            if status != "FINALIZED" or count is None or int(count) == len(expected):
+                if version.get("config", {}) != config:
+                    raise RuntimeError("Serving configuration changed; no release made")
+                return
+        if attempt < 11:
+            time.sleep(3)
+    raise RuntimeError(f"{status} version/manifest verification failed; no release made")
+
+
+def clone_unchanged(site, old, paths, files, config):
+    # Firebase's documented incremental update flow clones a release, excluding
+    # the exact files to be replaced. Existing blobs never need reuploading.
+    patterns = ["^/?" + re.escape(path.lstrip("/")) + "$" for path in sorted(paths)]
+    op = api(f"sites/{site}/versions:clone", "POST", {
+        "sourceVersion": old,
+        "finalize": False,
+        "exclude": {"regexes": patterns},
+    })
+    name = op.get("name", "").lstrip("/")
+    if not re.fullmatch(r"projects/[^/]+/operations/[^/]+", name):
+        raise RuntimeError(f"Unexpected clone operation name: {name}")
+    print(f"Cloning unchanged files from {old}")
+    for attempt in range(120):
+        if op.get("done"):
+            break
+        time.sleep(2)
+        op = api(name)
+    else:
+        raise RuntimeError("Clone did not complete; no release made")
+    if op.get("error"):
+        raise RuntimeError("Clone failed: " + str(op["error"]))
+    new = op.get("response", {}).get("name", "").lstrip("/")
+    if not new.startswith(f"sites/{site}/versions/"):
+        raise RuntimeError(f"Unexpected cloned version: {new}")
+    print(f"Staging version {new}")
+    unchanged = {p: h for p, h in files.items() if p not in paths}
+    wait_for_manifest(new, unchanged, config, "CREATED")
+    print(f"Verified {len(unchanged)} unchanged cloned file paths.")
+    return new
+
+
+def prepare(item, reusable=None):
     site, old, version, files, changes = item
     if not changes:
         return None
     if live_version(site) != old:
         raise RuntimeError(f"Live version changed: {site}; rerun")
-    new = api(f"sites/{site}/versions", "POST", {
-        "config": version.get("config", {}),
-        "labels": {"purpose": "resume-url-fix"},
-    })["name"]
-    if not new.startswith(f"sites/{site}/versions/"):
-        raise RuntimeError("Unexpected new version")
-    print(f"Staging version {new}")
+    config = version.get("config", {})
     new_files = dict(files)
     uploads = {}
+    modified = {}
     for path, data in changes.items():
         compressed = gzip.compress(data, compresslevel=9, mtime=0)
         sha = hashlib.sha256(compressed).hexdigest()
         new_files[path] = sha
+        modified[path] = sha
         uploads[sha] = compressed
-    pairs = list(new_files.items())
+    # Reuse an earlier fully staged version only if every hash, configuration,
+    # and finalized status still matches this run's planned changes.
+    if reusable:
+        wait_for_manifest(reusable, new_files, config, "FINALIZED")
+        print(f"Reusing verified staged version {reusable}: all {len(files)} file paths preserved.")
+        return site, old, reusable, changes
+    new = clone_unchanged(site, old, set(modified), files, config)
+    pairs = list(modified.items())
     for start in range(0, len(pairs), 1000):
         result = api(new + ":populateFiles", "POST", {"files": dict(pairs[start:start+1000])})
         for sha in result.get("uploadRequiredHashes", []):
             if sha not in uploads:
-                raise RuntimeError("Firebase requested an unchanged file; aborting before release")
+                raise RuntimeError("Unexpected file upload request; no release made")
             url = result["uploadUrl"].rstrip("/") + "/" + sha
             expected = "https://upload-firebasehosting.googleapis.com/upload/" + new + "/files/" + sha
             if url != expected:
                 raise RuntimeError("Unexpected upload URL")
             request(url, "POST", uploads[sha], authenticated=True, binary=True)
-    # PATCH responses may omit output-only metadata such as fileCount or config.
-    # Read the complete version and compare every active file hash before releasing.
     result = api(new + "?update_mask=status", "PATCH", {"status": "FINALIZED"})
     if result.get("status") not in (None, "FINALIZED"):
         raise RuntimeError("Firebase did not finalize the staged version")
-    for attempt in range(8):
-        finalized = api(new)
-        current_manifest = manifest(new)
-        count = finalized.get("fileCount")
-        count_matches = count is None or int(count) == len(new_files)
-        if finalized.get("status") == "FINALIZED" and count_matches and current_manifest == new_files:
-            break
-        if attempt < 7:
-            time.sleep(3)
-    else:
-        raise RuntimeError("Finalized version/manifest verification failed; no release made")
-    if finalized.get("config", {}) != version.get("config", {}):
-        raise RuntimeError("Serving configuration changed; no release made")
+    wait_for_manifest(new, new_files, config, "FINALIZED")
     print(f"Verified staged version {new}: all {len(files)} file paths preserved.")
     return site, old, new, changes
 
@@ -291,7 +328,15 @@ def main():
     global TOKEN
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Stage and publish URL corrections")
+    parser.add_argument("--reuse-version", action="append", default=[],
+                        help="Reuse a previously finalized sites/SITE/versions/VERSION if its manifest matches")
     args = parser.parse_args()
+    reusable = {}
+    for name in args.reuse_version:
+        match = re.fullmatch(r"sites/([^/]+)/versions/([A-Za-z0-9_-]+)", name)
+        if not match or match.group(1) not in {site for _, site in SITES} or match.group(1) in reusable:
+            parser.error("Specify one valid staged version per target site")
+        reusable[match.group(1)] = name
     TOKEN = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
     if not TOKEN:
         raise RuntimeError("Google Cloud authentication required")
@@ -306,7 +351,7 @@ def main():
         print("Cancelled; no changes made.")
         return
     # Prepare both verified manifests before publishing either live release.
-    prepared = [p for item in items if (p := prepare(item)) is not None]
+    prepared = [p for item in items if (p := prepare(item, reusable.get(item[0]))) is not None]
     for p in prepared:
         publish(p)
 
