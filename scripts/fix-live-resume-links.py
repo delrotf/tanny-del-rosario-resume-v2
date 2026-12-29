@@ -227,6 +227,7 @@ def prepare(item):
     })["name"]
     if not new.startswith(f"sites/{site}/versions/"):
         raise RuntimeError("Unexpected new version")
+    print(f"Staging version {new}")
     new_files = dict(files)
     uploads = {}
     for path, data in changes.items():
@@ -245,11 +246,22 @@ def prepare(item):
             if url != expected:
                 raise RuntimeError("Unexpected upload URL")
             request(url, "POST", uploads[sha], authenticated=True, binary=True)
-    finalized = api(new + "?update_mask=status", "PATCH", {"status": "FINALIZED"})
-    if finalized["status"] != "FINALIZED" or int(finalized["fileCount"]) != len(files):
-        raise RuntimeError("Finalized version or its file count is incorrect")
-    if manifest(new) != new_files:
-        raise RuntimeError("Manifest verification failed; no release made")
+    # PATCH responses may omit output-only metadata such as fileCount or config.
+    # Read the complete version and compare every active file hash before releasing.
+    result = api(new + "?update_mask=status", "PATCH", {"status": "FINALIZED"})
+    if result.get("status") not in (None, "FINALIZED"):
+        raise RuntimeError("Firebase did not finalize the staged version")
+    for attempt in range(8):
+        finalized = api(new)
+        current_manifest = manifest(new)
+        count = finalized.get("fileCount")
+        count_matches = count is None or int(count) == len(new_files)
+        if finalized.get("status") == "FINALIZED" and count_matches and current_manifest == new_files:
+            break
+        if attempt < 7:
+            time.sleep(3)
+    else:
+        raise RuntimeError("Finalized version/manifest verification failed; no release made")
     if finalized.get("config", {}) != version.get("config", {}):
         raise RuntimeError("Serving configuration changed; no release made")
     print(f"Verified staged version {new}: all {len(files)} file paths preserved.")
