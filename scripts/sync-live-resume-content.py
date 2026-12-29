@@ -274,17 +274,41 @@ def manifest_difference(current, expected):
     return f"expected {len(expected)} active files, got {len(current)}; missing={missing[:8]}, extra={extra[:8]}, mismatched hashes={wrong[:8]}"
 
 
+# These two paths are Firebase Hosting's reserved, generated SDK configuration.
+# Same-site clones can regenerate their content for the current project. Permit
+# only hash changes, never missing/extra paths or changes to actual app files.
+FIREBASE_GENERATED = frozenset(("/__/firebase/init.js", "/__/firebase/init.json"))
+
+
+def manifest_matches(current, expected):
+    return set(current) == set(expected) and all(
+        current[p] == expected[p] or p in FIREBASE_GENERATED for p in expected
+    )
+
+
+def generated_changes(current, expected):
+    return sorted(p for p in FIREBASE_GENERATED & set(current) & set(expected)
+                  if current[p] != expected[p])
+
+
+def report_generated(current, expected):
+    changed = generated_changes(current, expected)
+    if changed:
+        print("  Firebase-managed initialization hashes regenerated:", ", ".join(changed))
+
+
 def wait_for_manifest(name, expected, config, status):
     # Allow time for a long-running clone's file records to propagate.
     for attempt in range(30):
         version = api(name)
         current = manifest(name)
-        if version.get("status") == status and current == expected:
+        if version.get("status") == status and manifest_matches(current, expected):
             count = version.get("fileCount")
             if status != "FINALIZED" or count is None or int(count) == len(expected):
                 if version.get("config", {}) != config:
                     raise RuntimeError("Serving configuration changed; no release made")
-                return
+                report_generated(current, expected)
+                return current
         if attempt < 29:
             time.sleep(3)
     raise RuntimeError(
@@ -294,17 +318,21 @@ def wait_for_manifest(name, expected, config, status):
     )
 
 
-def clone_full(site, old, files, config):
-    # Clone without any path filters. In particular, an asset that does not yet
-    # exist on the source version must not be mentioned in clone filters.
-    op = api(f"sites/{site}/versions:clone", "POST", {
-        "sourceVersion": old,
-        "finalize": False,
-    })
+def clone_unchanged(site, old, files, modified, config):
+    # Exclude only paths that already exist and will be replaced. New assets
+    # do not require a clone exclusion. Clone is always within the same site.
+    if not old.startswith(f"sites/{site}/versions/"):
+        raise RuntimeError("Refusing cross-site clone")
+    existing = set(files) & set(modified)
+    patterns = ["^/?" + re.escape(path.lstrip("/")) + "$" for path in sorted(existing)]
+    body = {"sourceVersion": old, "finalize": False}
+    if patterns:
+        body["exclude"] = {"regexes": patterns}
+    op = api(f"sites/{site}/versions:clone", "POST", body)
     name = op.get("name", "").lstrip("/")
     if not re.fullmatch(r"projects/[^/]+/operations/[^/]+", name):
         raise RuntimeError(f"Unexpected clone operation name: {name}")
-    print(f"Cloning all {len(files)} source files from {old}")
+    print(f"Cloning unchanged source files from {old}")
     for attempt in range(120):
         if op.get("done"):
             break
@@ -318,14 +346,15 @@ def clone_full(site, old, files, config):
     if not new.startswith(f"sites/{site}/versions/"):
         raise RuntimeError(f"Unexpected cloned version: {new}")
     print(f"Staging version {new}")
-    wait_for_manifest(new, files, config, "CREATED")
-    print(f"Verified all {len(files)} source file paths and hashes.")
+    unchanged = {p: h for p, h in files.items() if p not in modified}
+    wait_for_manifest(new, unchanged, config, "CREATED")
+    print(f"Verified all {len(unchanged)} unchanged source paths (application hashes exact).")
     return new
 
 
 def reusable_created(name, files, modified, config):
-    # Only reuse an unreleased stage if EVERY unchanged live file is present
-    # with its original hash and the configuration is unchanged.
+    # Every unchanged live file must be present. The only permitted hash
+    # differences are Firebase's reserved initialization endpoints.
     try:
         version = api(name)
         current = manifest(name)
@@ -337,11 +366,12 @@ def reusable_created(name, files, modified, config):
     unchanged = {p: h for p, h in files.items() if p not in modified}
     current_unchanged = {p: h for p, h in current.items() if p not in modified}
     allowed_changed = all(h in (files.get(p), modified.get(p)) for p, h in current.items() if p in modified)
-    if version.get("status") != "CREATED" or version.get("config", {}) != config or current_unchanged != unchanged or not allowed_changed:
+    if version.get("status") != "CREATED" or version.get("config", {}) != config or not manifest_matches(current_unchanged, unchanged) or not allowed_changed:
         print(f"Earlier stage {name} cannot be reused: status={version.get('status')}; "
               f"{manifest_difference(current_unchanged, unchanged)}; config matches={version.get('config', {}) == config}")
         return False
-    print(f"Reusing earlier verified CREATED stage {name}: {len(unchanged)} unchanged paths and hashes preserved.")
+    report_generated(current_unchanged, unchanged)
+    print(f"Reusing earlier verified CREATED stage {name}: {len(unchanged)} unchanged paths preserved; application hashes exact.")
     return True
 
 
@@ -356,8 +386,9 @@ def prune_modified(new, files, modified, config):
             raise RuntimeError("Unexpected upload request while removing replaced draft paths")
         print("Removed only paths to replace in the draft:", ", ".join(sorted(existing)))
     unchanged = {p: h for p, h in files.items() if p not in modified}
-    wait_for_manifest(new, unchanged, config, "CREATED")
-    print(f"Verified {len(unchanged)} unchanged draft file paths and hashes.")
+    verified = wait_for_manifest(new, unchanged, config, "CREATED")
+    print(f"Verified {len(unchanged)} unchanged draft file paths (application hashes exact).")
+    return verified
 
 
 
@@ -386,8 +417,13 @@ def prepare(item, reusable=None, created=None):
     if created and reusable_created(created, files, modified, config):
         new = created
     else:
-        new = clone_full(site, old, files, config)
-    prune_modified(new, files, modified, config)
+        new = clone_unchanged(site, old, files, modified, config)
+    # Freeze the observed generated hashes from the verified draft. Recheck
+    # them alongside the other hashes at finalization (allowing only Firebase
+    # to regenerate its two reserved paths again).
+    verified_unchanged = prune_modified(new, files, modified, config)
+    new_files = dict(verified_unchanged)
+    new_files.update(modified)
     pairs = list(modified.items())
     for start in range(0, len(pairs), 1000):
         result = api(new + ":populateFiles", "POST", {"files": dict(pairs[start:start+1000])})
