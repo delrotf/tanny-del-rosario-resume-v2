@@ -4,6 +4,9 @@ Run in an authenticated Google Cloud Shell. Dry run by default; --apply publishe
 Does not rebuild Angular, delete releases, change IAM, or touch other Hosting sites.
 """
 import argparse
+import base64
+import html
+from html.parser import HTMLParser
 import gzip
 import hashlib
 import json
@@ -33,6 +36,88 @@ def patch_urls(data):
         for scheme in (b"https://", b"http://"):
             data = data.replace(scheme + old + b"/", b"https://" + new + b"/")
     return data
+
+
+
+def public_text_path(path):
+    # Preserve tool metadata and dotfiles verbatim; never read or patch them.
+    return not any(part.startswith(".") for part in path.split("/") if part) and path.lower().endswith(
+        (".html", ".htm", ".js", ".css", ".json")
+    )
+
+
+def sri_value(algorithm, data):
+    return base64.b64encode(hashlib.new(algorithm, data).digest()).decode("ascii")
+
+
+def replace_attr(tag, name, value):
+    pattern = re.compile(
+        r"(\s" + re.escape(name) + r"\s*=\s*)(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I
+    )
+    result, count = pattern.subn(lambda m: m.group(1) + '"' + html.escape(value, quote=True) + '"', tag, count=1)
+    if count != 1:
+        raise RuntimeError(f"Could not safely update {name} attribute")
+    return result
+
+
+def update_html_asset_refs(data, site, path, original_files, changes):
+    """Keep unrelated SRI attributes byte-for-byte; refresh changed local assets."""
+    text = data.decode("utf-8")
+    edits = {}
+    origin = f"https://{site}.web.app"
+    page_url = origin + path
+
+    class Parser(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag not in ("script", "link"):
+                return
+            attrs = dict(attrs)
+            attr = "src" if tag == "script" else "href"
+            raw_url = attrs.get(attr)
+            if not raw_url:
+                return
+            resolved = urllib.parse.urlsplit(urllib.parse.urljoin(page_url, raw_url))
+            if resolved.scheme != "https" or resolved.netloc != f"{site}.web.app":
+                return
+            asset = urllib.parse.unquote(resolved.path)
+            if asset not in changes or not asset.lower().endswith((".js", ".css")):
+                return
+            raw_tag = self.get_starttag_text()
+            revised = raw_tag
+            integrity = attrs.get("integrity")
+            if integrity:
+                new_tokens = []
+                matched_original = False
+                for token in integrity.split():
+                    match = re.fullmatch(r"(sha256|sha384|sha512)-([^?]+)(\?.*)?", token)
+                    if not match:
+                        raise RuntimeError(f"Unsupported local integrity token for {asset}")
+                    algorithm, digest, options = match.groups()
+                    if sri_value(algorithm, original_files[asset]) == digest:
+                        matched_original = True
+                    new_tokens.append(algorithm + "-" + sri_value(algorithm, changes[asset]) + (options or ""))
+                if not matched_original:
+                    raise RuntimeError(f"Existing integrity does not match downloaded asset {asset}")
+                revised = replace_attr(revised, "integrity", " ".join(new_tokens))
+            # Asset paths remain intact. A content-derived query invalidates stale browser caches.
+            u = urllib.parse.urlsplit(raw_url)
+            query = u.query
+            key = "resume-links=" + hashlib.sha256(changes[asset]).hexdigest()[:12]
+            query = query + "&" + key if query else key
+            updated_url = urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, query, u.fragment))
+            revised = replace_attr(revised, attr, updated_url)
+            edits[raw_tag] = revised
+            print("  Updated local asset reference:", asset, "(SRI refreshed)" if integrity else "(cache-busted)")
+        def handle_startendtag(self, tag, attrs):
+            self.handle_starttag(tag, attrs)
+
+    parser = Parser(convert_charrefs=True)
+    parser.feed(text)
+    parser.close()
+    # Replace entire original start tags without reserializing the historical HTML.
+    for old, new in edits.items():
+        text = text.replace(old, new)
+    return text.encode("utf-8")
 
 
 def request(url, method="GET", data=None, authenticated=False, binary=False):
@@ -103,26 +188,26 @@ def plan(project, site):
     if not files or int(version["fileCount"]) != len(files):
         raise RuntimeError(f"Incomplete manifest for {site}; no changes made")
     changes = {}
+    original_files = {}
     print(f"\n{site}: {len(files)} currently deployed files; prior version {old}")
     for path in sorted(files):
-        if not path.lower().endswith((".html", ".htm", ".js", ".css", ".json")):
+        if not public_text_path(path):
             continue
         data = fetch_file(site, path)
+        original_files[path] = data
         revised = patch_urls(data)
         if revised != data:
-            # Refuse to patch pages protected by script/style subresource integrity.
-            # This conservative check prevents publishing a page with stale SRI.
-            if path.lower().endswith((".html", ".htm")) and re.search(rb"\bintegrity\s*=", data, re.I):
-                raise RuntimeError(f"Subresource integrity present in {path}; review manually")
             changes[path] = revised
             print("  URL correction:", path)
-    # An index with integrity attributes could reference changed JS or CSS.
-    if changes and any(p.lower().endswith((".js", ".css")) for p in changes):
-        for path in files:
-            if path.lower().endswith((".html", ".htm")) and re.search(
-                rb"\bintegrity\s*=", fetch_file(site, path), re.I
-            ):
-                raise RuntimeError(f"Subresource integrity present in {path}; review manually")
+    if any(p.lower().endswith((".js", ".css")) for p in changes):
+        for path, original in original_files.items():
+            if not path.lower().endswith((".html", ".htm")):
+                continue
+            base = changes.get(path, original)
+            revised = update_html_asset_refs(base, site, path, original_files, changes)
+            if revised != base:
+                changes[path] = revised
+                print("  Asset reference correction:", path)
     if live_version(site) != old:
         raise RuntimeError(f"Live version changed while inspecting {site}; rerun")
     if not changes:
