@@ -17,6 +17,33 @@ verify_project() {
   fi
 }
 
+# New service accounts can take 60 seconds or more to become visible across
+# Google Cloud IAM. Retry only the documented not-found propagation errors;
+# fail closed on permission, configuration, quota, or other errors.
+retry_account() {
+  local attempt=1 delay=5 output errors status
+  errors="$(mktemp)"
+  while true; do
+    if output="$("$@" 2>"$errors")"; then
+      cat "$errors" >&2
+      rm -f "$errors"
+      printf '%s' "$output"
+      return 0
+    else
+      status=$?
+    fi
+    if (( attempt >= 7 )) || ! grep -Eiq 'NOT_FOUND|service account.*does not exist|service account.*not found' "$errors"; then
+      cat "$errors" >&2
+      rm -f "$errors"
+      return "$status"
+    fi
+    printf 'Waiting %s seconds for service-account propagation (attempt %s/7).\n' "$delay" "$attempt" >&2
+    sleep "$delay"
+    ((attempt+=1))
+    delay=$(( delay < 30 ? delay*2 : 60 ))
+  done
+}
+
 # Verify both destinations before changing IAM.
 verify_project tanny-del-rosario-resume 69897593897
 verify_project test-bfbbe 972529722845
@@ -54,13 +81,18 @@ setup() {
   accounts="$(gcloud iam service-accounts list --project="$project" --format='value(email)')"
   if ! grep -Fxq "$email" <<< "$accounts"; then
     gcloud iam service-accounts create "$account" --project="$project" --display-name="$title" --description="$title"
-  else
-    [[ "$(gcloud iam service-accounts describe "$email" --project="$project" --format='value(displayName)')" == "$title" ]] || { echo 'Unexpected service account; stopping.' >&2; exit 1; }
   fi
-  [[ -z "$(gcloud iam service-accounts keys list --iam-account="$email" --project="$project" --managed-by=user --format='value(name)')" ]] || { echo 'Unexpected user-managed key; stopping.' >&2; exit 1; }
 
-  gcloud projects add-iam-policy-binding "$project" --member="serviceAccount:$email" --role=roles/firebasehosting.admin --condition=None --quiet --format=none
-  gcloud iam service-accounts add-iam-policy-binding "$email" --project="$project" --member="principalSet://iam.googleapis.com/projects/$number/locations/$location/workloadIdentityPools/$pool/attribute.repository_id/$repo_id" --role=roles/iam.workloadIdentityUser --condition=None --quiet --format=none
+  # Always verify the service account is visible, dedicated, enabled and keyless
+  # before granting anything. On reruns the account is reused, not recreated.
+  local service_account keys
+  service_account="$(retry_account gcloud iam service-accounts describe "$email" --project="$project" --format=json)"
+  python3 -c 'import json,sys; a=json.load(sys.stdin); assert a.get("email")==sys.argv[1] and a.get("displayName")==sys.argv[2] and a.get("description")==sys.argv[2] and not a.get("disabled",False), "Unexpected service account; stopping."' "$email" "$title" <<< "$service_account"
+  keys="$(retry_account gcloud iam service-accounts keys list --iam-account="$email" --project="$project" --managed-by=user --format='value(name)')"
+  [[ -z "$keys" ]] || { echo 'Unexpected user-managed key; stopping.' >&2; exit 1; }
+
+  retry_account gcloud projects add-iam-policy-binding "$project" --member="serviceAccount:$email" --role=roles/firebasehosting.admin --condition=None --quiet --format=none
+  retry_account gcloud iam service-accounts add-iam-policy-binding "$email" --project="$project" --member="principalSet://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$pool/attribute.repository_id/$repo_id" --role=roles/iam.workloadIdentityUser --condition=None --quiet --format=none
   echo "Configured $version: $email"
 }
 
