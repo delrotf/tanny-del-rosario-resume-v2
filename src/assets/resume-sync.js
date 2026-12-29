@@ -190,10 +190,10 @@
  html[data-resume-version=v2] .resume-sync-continuous app-career-history {order:20}
  html[data-resume-version=v2] .resume-sync-continuous .resume-sync-updated {order:60;text-align:right;color:#6c757d;font-size:.875rem;padding:0 8px 12px}
  html[data-resume-version=v2] .resume-sync-continuous>*,html[data-resume-version=v2] .resume-sync-continuous .row>* {min-width:0}
- html[data-resume-version=v2] .resume-scroll-nav {position:sticky;top:0;z-index:100;background:#fff;padding:7px 4px;border:1px solid #ddd;border-radius:4px;box-shadow:0 2px 6px #0001;margin:0 0 8px}
- html[data-resume-version=v2] .resume-scroll-nav .nav {gap:4px;flex-wrap:wrap;position:static;inset:auto;box-shadow:none;border:0;border-radius:0;padding:0;margin:0;background:transparent}
- html[data-resume-version=v2] .resume-scroll-nav .nav-item {min-width:0;flex:1 1 105px}
- html[data-resume-version=v2] .resume-scroll-nav .nav-link {height:100%;padding:8px 6px}
+ html[data-resume-version=v2] .resume-scroll-nav {position:sticky;top:0;z-index:100;background:#fff;width:100%;max-width:100%;min-width:0;box-sizing:border-box;padding:5px;border:1px solid #ddd;border-radius:4px;box-shadow:0 2px 6px #0001;margin:0 0 8px}
+ html[data-resume-version=v2] .resume-scroll-nav .nav {display:flex;gap:4px;flex-wrap:nowrap;align-items:stretch;width:100%;max-width:100%;min-width:0;position:static;inset:auto;box-shadow:none;border:0;border-radius:0;padding:0;margin:0;background:transparent;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scroll-behavior:auto;scrollbar-width:thin;scrollbar-color:#adb5bd transparent}
+ html[data-resume-version=v2] .resume-scroll-nav .nav-item {min-width:max-content;flex:1 0 0}
+ html[data-resume-version=v2] .resume-scroll-nav .nav-link {display:flex;align-items:center;justify-content:center;height:100%;min-height:42px;white-space:nowrap;font-size:clamp(.875rem,1.75vw,1rem);line-height:1.25;padding:9px 12px;text-align:center}\n html[data-resume-version=v2] .resume-scroll-nav .nav-link:focus-visible {outline:2px solid #0056b3;outline-offset:-3px}
  html[data-resume-version=v2] .resume-sync-continuous [id^="resume-section-"] {scroll-margin-top:8px}
  html[data-resume-version=v2] .resume-sync-continuous .resume-sync-project {min-width:0}
 }
@@ -206,8 +206,8 @@
 }
 @media screen and (max-width:520px) {
  html[data-resume-version=v2] .resume-sync-banner-actions {justify-content:center;align-self:center!important;padding:0 12px!important}
- html[data-resume-version=v2] .resume-scroll-nav .nav-item {flex:1 1 45%}
- html[data-resume-version=v2] .resume-scroll-nav .nav-link {font-size:.88rem;padding:7px 4px}
+ html[data-resume-version=v2] .resume-scroll-nav {padding:4px}
+ html[data-resume-version=v2] .resume-scroll-nav .nav-link {font-size:.875rem;padding:8px 9px;min-height:42px}
 }
 @media print {
  html[data-resume-version=v2] .resume-sync-print-v2 {display:none!important}
@@ -273,7 +273,16 @@
     }
     nav.append(ul);
     continuous.before(nav);
-    let queued=false;
+    let queued=false,previousActive=null;
+    // Scroll only the navigation strip, never the page, when the current
+    // section changes or the viewport is resized. A manual swipe stays put
+    // until the active section changes.
+    function revealActive(def) {
+      if(!def||ul.scrollWidth<=ul.clientWidth)return;
+      const viewport=ul.getBoundingClientRect(),item=def.link.getBoundingClientRect();
+      const delta=item.left<viewport.left?item.left-viewport.left:item.right>viewport.right?item.right-viewport.right:0;
+      if(delta)ul.scrollLeft+=delta;
+    }
     function updateActive(){
       queued=false;
       if(!nav.isConnected)return;
@@ -286,9 +295,10 @@
         def.link.classList.toggle('active',on);
         if(on)def.link.setAttribute('aria-current','location');else def.link.removeAttribute('aria-current');
       });
+      if(active!==previousActive){previousActive=active;revealActive(active);}
     }
     function queueActive(){if(!queued){queued=true;requestAnimationFrame(updateActive);}}
-    function measure(){document.documentElement.style.setProperty('--resume-nav-height',Math.ceil(nav.getBoundingClientRect().height)+'px');queueActive();}
+    function measure(){document.documentElement.style.setProperty('--resume-nav-height',Math.ceil(nav.getBoundingClientRect().height)+'px');revealActive(previousActive);queueActive();}
     window.addEventListener('scroll',queueActive,{passive:true});
     window.addEventListener('resize',measure,{passive:true});
     if(typeof ResizeObserver==='function')new ResizeObserver(measure).observe(nav);
