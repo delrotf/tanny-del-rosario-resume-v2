@@ -56,7 +56,7 @@ setup() {
   local mapping='google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.ref=assertion.ref,attribute.workflow_ref=assertion.workflow_ref'
   local condition="assertion.repository_owner_id == '$owner_id' && assertion.repository_id == '$repo_id' && assertion.ref == 'refs/heads/master' && assertion.workflow_ref == '$repo/$workflow@refs/heads/master' && (assertion.event_name == 'push' || assertion.event_name == 'workflow_dispatch')"
   echo "Configuring $version: $repo master → $project"
-  gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com cloudresourcemanager.googleapis.com --project="$project"
+  gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com cloudresourcemanager.googleapis.com firebasehosting.googleapis.com --project="$project"
   # Dedicated identities only: do not alter an unrelated existing resource.
   local pools
   pools="$(gcloud iam workload-identity-pools list --project="$project" --location="$location" --format='value(name)')"
