@@ -1,5 +1,14 @@
 {
   "projects": {
-    "default": "tanny-del-rosario-resume-v2"
+    "default": "test-bfbbe"
+  },
+  "targets": {
+    "test-bfbbe": {
+      "hosting": {
+        "legacy-resume-v2": [
+          "tanny-del-rosario-v2"
+        ]
+      }
+    }
   }
 }

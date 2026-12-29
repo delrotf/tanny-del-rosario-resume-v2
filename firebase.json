@@ -1,5 +1,6 @@
 {
   "hosting": {
+    "target": "legacy-resume-v2",
     "public": "dist",
     "ignore": [
       "firebase.json",
