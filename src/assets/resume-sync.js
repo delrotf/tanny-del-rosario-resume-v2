@@ -175,6 +175,11 @@
   const v2ContinuousStyle = `
 @media screen {
  html[data-resume-version=v2] {scroll-behavior:smooth;scroll-padding-top:calc(var(--resume-nav-height,56px) + 14px)}
+ html[data-resume-version=v2] .resume-sync-banner-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px;padding:0 24px;align-self:flex-end;max-width:100%}
+ html[data-resume-version=v2] .resume-sync-banner-actions .btn {border-radius:5px;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:normal;border-radius:5px!important;margin-left:0!important;flex:0 1 auto}
+ html[data-resume-version=v2] .resume-sync-banner-actions .resume-sync-print-v2 {background:#0069d9;border-color:#0069d9;color:#fff;font-weight:600;cursor:pointer}
+ html[data-resume-version=v2] .resume-sync-banner-actions .resume-sync-print-v2:hover {background:#0056b3;border-color:#0056b3;color:#fff}
+ html[data-resume-version=v2] .resume-sync-banner-actions .resume-sync-print-v2:focus-visible {outline:3px solid #80bdff;outline-offset:2px}
  html[data-resume-version=v2] .resume-sync-tab-shell {display:none!important}
  html[data-resume-version=v2] .resume-sync-continuous {display:flex!important;flex-direction:column;min-width:0;gap:4px}
  html[data-resume-version=v2] .resume-sync-continuous>.resume-sync-about {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px;margin:0;align-items:start;order:10}
@@ -200,10 +205,12 @@
  html[data-resume-version=v2] .resume-sync-continuous>.resume-sync-about {grid-template-columns:minmax(0,1fr);gap:4px}
 }
 @media screen and (max-width:520px) {
+ html[data-resume-version=v2] .resume-sync-banner-actions {justify-content:center;align-self:center!important;padding:0 12px!important}
  html[data-resume-version=v2] .resume-scroll-nav .nav-item {flex:1 1 45%}
  html[data-resume-version=v2] .resume-scroll-nav .nav-link {font-size:.88rem;padding:7px 4px}
 }
 @media print {
+ html[data-resume-version=v2] .resume-sync-print-v2 {display:none!important}
  html[data-resume-version=v2] .resume-sync-continuous>.resume-sync-about {display:grid;grid-template-columns:minmax(0, 7fr) minmax(0, 5fr);gap:12px;margin:0;align-items:start}
  html[data-resume-version=v2] .resume-sync-continuous .resume-sync-updated {text-align:right;font-size:9pt;color:#444}
  html[data-resume-version=v2] .resume-sync-continuous app-profile,html[data-resume-version=v2] .resume-sync-continuous app-contact {display:block;width:100%;max-width:100%;flex:none;padding:0}
@@ -334,7 +341,17 @@
       for(const banner of document.querySelectorAll('app-banner')) {
         const lead=banner.querySelector('.jumbotron h6.lead');if(lead&&lead.textContent!==p.headline)lead.textContent=p.headline;
         stamp(first(banner,'.jumbotron ul'),items([p.specialties,t.experienceYears+' years of experience',t.leadershipYears+' years in management and technical leadership']));
-        stamp(first(banner,'.btn-group'),link(p.linkedinUrl,'LinkedIn','btn btn-outline-primary')+' '+link(version3,'Latest Résumé (V3)','btn btn-outline-primary')+(p.contactEmail?' <a class="btn btn-outline-primary" href="mailto:'+esc(p.contactEmail)+'">Email</a>':''),'div','btn-group align-self-end px-4');
+        const legacyPrint=banner.querySelector('.print-icon');
+        if(legacyPrint&&!legacyPrint.classList.contains('resume-sync-original')) {
+          legacyPrint.classList.add('resume-sync-original');
+          legacyPrint.setAttribute('aria-hidden','true');
+        }
+        stamp(first(banner,'.btn-group'),link(p.linkedinUrl,'LinkedIn','btn btn-outline-primary')+' '+link(version3,'Latest Résumé (V3)','btn btn-outline-primary')+(p.contactEmail?' <a class="btn btn-outline-primary" href="mailto:'+esc(p.contactEmail)+'">Email</a>':'')+' <button type="button" class="btn btn-primary resume-sync-print-v2 d-print-none" title="Print or save as PDF"><i class="fas fa-print" aria-hidden="true"></i>Print résumé</button>','div','btn-group align-self-end px-4 resume-sync-banner-actions');
+        const printButton=banner.querySelector('.resume-sync-print-v2');
+        if(printButton&&!printButton.dataset.printBound) {
+          printButton.dataset.printBound='true';
+          printButton.addEventListener('click',()=>window.print());
+        }
       }
       for(const x of original(document,'.article-profile .list-profile'))stamp(x,summary(p,t));
       for(const x of original(document,'.article-skill .list-skill'))stamp(x,p.skillGroups.map(g=>'<dt>'+esc(g.title)+'</dt><dd>'+chips(g.skills,true)+'</dd>').join(''),'dl','list-skill striped-list');
