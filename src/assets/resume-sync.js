@@ -187,7 +187,7 @@
  html[data-resume-version=v2] .resume-sync-continuous app-contact {order:60}
  html[data-resume-version=v2] .resume-sync-continuous>*,html[data-resume-version=v2] .resume-sync-continuous .row>* {min-width:0}
  html[data-resume-version=v2] .resume-scroll-nav {position:sticky;top:0;z-index:100;background:#fff;padding:7px 4px;border:1px solid #ddd;border-radius:4px;box-shadow:0 2px 6px #0001;margin:0 0 8px}
- html[data-resume-version=v2] .resume-scroll-nav .nav {gap:4px;flex-wrap:wrap}
+ html[data-resume-version=v2] .resume-scroll-nav .nav {gap:4px;flex-wrap:wrap;position:static;inset:auto;box-shadow:none;border:0;border-radius:0;padding:0;margin:0;background:transparent}
  html[data-resume-version=v2] .resume-scroll-nav .nav-item {min-width:0;flex:1 1 105px}
  html[data-resume-version=v2] .resume-scroll-nav .nav-link {height:100%;padding:8px 6px}
  html[data-resume-version=v2] .resume-sync-continuous [id^="resume-section-"] {scroll-margin-top:8px}
